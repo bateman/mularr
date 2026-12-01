@@ -56,10 +56,11 @@ services:
             # Seed limits: how long a finished download keeps being shared before Sonarr/Radarr (using Mularr as a qBittorrent download
             # client) may remove it. While a limit is pending they COPY the file on import instead of moving it, and that copy is what
             # their "Use Hardlinks" option turns into a hardlink to the file aMule keeps sharing. With both at 0 they move the file into
-            # the library and delete the download right after import, so no hardlink is ever created. Defaults below: 1 (uploaded/size)
-            # or 3 days, whichever comes first. The Seed Ratio / Seed Time of an indexer in Sonarr/Radarr, when set, override these.
+            # the library and delete the download right after import, so no hardlink is ever created. Values below: 1 (uploaded/size)
+            # or 1 hour, whichever comes first (built-in defaults: 1 or 3 days). The Seed Ratio / Seed Time of an indexer in
+            # Sonarr/Radarr, when set, override these.
             - SEED_RATIO_LIMIT=1
-            - SEED_TIME_LIMIT_MINUTES=4320
+            - SEED_TIME_LIMIT_MINUTES=60
 
             # Auth: AUTH_USERNAME + AUTH_PASSWORD (set both or neither) protect the web UI; API_KEY protects /api/as-* (Torznab, qBittorrent).
             # SECURITY: without the login pair the web UI and admin API have NO auth. Leave it unset only behind a trusted auth proxy (e.g. Authelia) with the port not published.
