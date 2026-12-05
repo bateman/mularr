@@ -4,9 +4,13 @@
 
 # Mularr
 
-[![Docker Image](https://ghcr-badge.egpl.dev/joecarl/mularr/latest_tag?trim=major&label=ghcr.io%2Fjoecarl%2Fmularr&color=blue)](https://github.com/joecarl/mularr/pkgs/container/mularr)
+[![Docker Image](https://ghcr-badge.egpl.dev/bateman/mularr/latest_tag?trim=major&label=ghcr.io%2Fbateman%2Fmularr&color=blue)](https://github.com/bateman/mularr/pkgs/container/mularr)
 
-[![Docker Pulls](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2Fjoecarl%2Fmularr%2Fmularr&query=downloadCount&style=for-the-badge&logo=docker&label=Docker%20Pulls&color=2496ed)](https://github.com/joecarl/mularr/pkgs/container/mularr)
+> [!NOTE]
+> This is a fork of [joecarl/mularr](https://github.com/joecarl/mularr), merged with upstream every week. On top of it, it adds:
+> local-network login bypass (`AUTH_REQUIRED`, `TRUSTED_NETWORKS`, `TRUST_CGNAT_IP_ADDRESSES`), Prowlarr support for the Torznab indexer,
+> reuse of a recent eD2k search across pages and episodes, and filtering of sidecar files (`.nfo`, artwork, subtitles) out of search results.
+> These features are only in the fork's image, `ghcr.io/bateman/mularr`; `ghcr.io/joecarl/mularr` does not have them.
 
 **Mularr** is a powerful integration for **aMule** that provides a functional web interface with a nostalgia-infused retro touch. It bridges the gap between classic P2P and modern automation tools by offering **qBittorrent-compatible APIs** and **Torznab indexers**, making it seamless to use aMule with apps like Sonarr and Radarr.
 
@@ -21,7 +25,7 @@ It can also use the **Telegram Network** as a download provider, set up from its
 
 ## Key Features
 
-- **\*Arr Integration**: Native support for Sonarr/Radarr via qBittorrent & Torznab API compatibility.
+- **\*Arr Integration**: Native support for Sonarr, Radarr and Lidarr via qBittorrent & Torznab API compatibility, also through Prowlarr.
 - **Docker Ready**: Easy deployment using Docker and Docker Compose.
 - **Telegram Integration**:
     - **Notifications**: Get notified of your downloads via a Telegram bot.
@@ -40,7 +44,7 @@ The easiest way to get Mularr running is using Docker Compose:
 ```yml
 services:
     mularr:
-        image: ghcr.io/joecarl/mularr
+        image: ghcr.io/bateman/mularr
         container_name: mularr
         restart: unless-stopped
         ports:
@@ -54,7 +58,7 @@ services:
 Run it with:
 
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 Access the web UI at `http://localhost:8940`.
@@ -68,8 +72,8 @@ Mularr ships with multiple themes:
 ### Modern & Hacker Mode
 
 <p align="center">
-  <img src="https://games.copinstar.com/img/mularr/screenshots/dashboard-modern.png" alt="Dashboard (Modern theme)" width="49%%">
-  <img src="https://games.copinstar.com/img/mularr/screenshots/dashboard-hacker.png" alt="Dashboard (Hacker Mode theme)" width="49%%">
+  <img src="https://games.copinstar.com/img/mularr/screenshots/dashboard-modern.png" alt="Dashboard (Modern theme)" width="49%">
+  <img src="https://games.copinstar.com/img/mularr/screenshots/dashboard-hacker.png" alt="Dashboard (Hacker Mode theme)" width="49%">
 </p>
 <p align="center"><sub>Dashboard view</sub></p>
 
@@ -85,7 +89,7 @@ Mularr ships with multiple themes:
 ### Windows Classic
 
 <p align="center">
-  <img src="https://games.copinstar.com/img/mularr/screenshots/dashboard-classic.png" alt="Dashboard (Windows Classic theme)" width="32%%">
+  <img src="https://games.copinstar.com/img/mularr/screenshots/dashboard-classic.png" alt="Dashboard (Windows Classic theme)" width="32%">
   <img src="https://games.copinstar.com/img/mularr/screenshots/transfers-classic.png" alt="Transfers (Windows Classic theme)" width="32%">
   <img src="https://games.copinstar.com/img/mularr/screenshots/settings-classic.png" alt="Settings (Windows Classic theme)" width="32%">
 </p>
@@ -93,9 +97,9 @@ Mularr ships with multiple themes:
 
 ---
 
-## Integrate with Sonarr / Radarr
+## Integrate with Sonarr / Radarr / Lidarr
 
-You can configure Mularr as both an indexer and a download client.
+You can configure Mularr as both an indexer and a download client. The indexer answers TV (`tvsearch`), movie (`movie`) and music (`music`) searches, so the same settings work in Sonarr, Radarr and Lidarr.
 
 > [!TIP]
 > In Sonarr/Radarr's configuration forms, click **Show Advanced** to reveal all required fields.
@@ -103,14 +107,26 @@ You can configure Mularr as both an indexer and a download client.
 To configure as indexer use the following settings:
 
 - **Type**: Torznab
+- **URL**: `http://<mularr host>:8940`
 - **API Path**: `/api/as-torznab-indexer`
+- **API Key**: the value of `API_KEY` (see [Authentication](#authentication): the indexer accepts only the API key)
 
 To configure as download client use the following settings:
 
 - **Type**: qBittorrent
+- **Host / Port**: the Mularr host and `8940`
 - **URL Base**: `/api/as-qbittorrent`
+- **Username / Password**: `AUTH_USERNAME` / `AUTH_PASSWORD`, or any username with `API_KEY` as the password
 
 An eD2k search takes 10-15 s. The indexer hands out its results again for 3 minutes to requests for the same search: the next pages of a long result list, and Sonarr's next episodes of the same series. A search that found nothing is not kept, so asking again runs it again.
+
+The sidecar files shared next to a video (`.nfo`, artwork, subtitles) are dropped from searches, from the RSS sync and from the feed.
+
+### Seed limits & hardlinks
+
+Like a torrent client, Mularr tells Sonarr/Radarr how long a finished download keeps being shared: `SEED_RATIO_LIMIT` (uploaded/size) and `SEED_TIME_LIMIT_MINUTES`, whichever is reached first. Built-in defaults are a ratio of `1` or 3 days; the example compose uses 1 hour. While a limit is pending the apps copy the file on import, and with **Use Hardlinks** enabled that copy is a hardlink to the file aMule keeps sharing; once the limit is reached they remove the download. With both set to `0`, they move the file into the library and delete the download right after import, so no hardlink is ever made. An indexer's **Seed Ratio** / **Seed Time** in the app overrides these values.
+
+Hardlinks need the download and library folders on the same filesystem, mounted as one volume in both containers. If the apps run under another UID of the same group, set `UMASK=002` so they can hardlink, move and delete the files.
 
 ### Through Prowlarr
 
@@ -147,7 +163,7 @@ qBittorrent-compatible client. The two are controlled independently:
 | `AUTH_USERNAME` | Username for the web UI login page. Set **both** `AUTH_USERNAME` and `AUTH_PASSWORD` to enable login, or neither: Mularr refuses to start with only one.        |
 | `AUTH_PASSWORD` | Password for the web UI login page. Also accepted as the qBittorrent API password.                                                                                       |
 | `API_KEY`       | Machine-to-machine key for `/api/as-torznab-indexer*` and `/api/as-qbittorrent*`. Enforced whenever it is set, independently of interactive login. Also usable as the qBittorrent API password (with any username). |
-| `JWT_SECRET`    | Secret used to sign session JWTs. If unset, a random secret is generated on startup (existing sessions are invalidated on restart).                                      |
+| `JWT_SECRET`    | Secret used to sign session JWTs. If unset, a random secret is generated on first start and saved as `jwt-secret` in the data directory, so sessions survive restarts. Delete that file (or change this value) and restart to invalidate every session. |
 | `AUTH_REQUIRED` | `enabled` (default) or `disabled_for_local`: skip the web UI login for clients on a local network, like *arr's "Disabled for Local Addresses". See below. |
 | `TRUSTED_NETWORKS` | Comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-For` gives the real client IP, e.g. `172.29.4.0/22`. Empty: the header is never read. |
 | `TRUST_CGNAT_IP_ADDRESSES` | `true`: with `disabled_for_local`, also skip the login for `100.64.0.0/10`, the range Tailscale gives its devices (like *arr's `TrustCgnatIpAddresses`). Default off. See below. |
@@ -184,7 +200,8 @@ reverse proxy / SSO (e.g. Traefik + Authelia) without a double login — while
 
 With `AUTH_USERNAME`/`AUTH_PASSWORD` set, `AUTH_REQUIRED=disabled_for_local`
 skips the login page for clients on a local address: loopback, private IPv4
-(`10/8`, `172.16/12`, `192.168/16`), link-local and IPv6 ULA (`fc00::/7`).
+(`10/8`, `172.16/12`, `192.168/16`), link-local (`169.254/16`, `fe80::/10`) and
+IPv6 ULA (`fc00::/7`).
 Clients from anywhere else still get the login. Only the web UI, its admin API
 and the WebSocket are affected: `/api/as-*` keeps requiring `API_KEY`.
 
@@ -216,6 +233,25 @@ of another website (`Origin` not matching `Host`) always need the login.
 >   gateway instead of the real client, which is local too.
 > - As with *arr, an IP-based exemption can't stop DNS rebinding from a
 >   malicious page opened on the LAN. Keep `enabled` if that matters to you.
+
+---
+
+## Configuration
+
+Everything is set through environment variables, all optional. [`docker-compose.example.yml`](docker-compose.example.yml) lists each one with its default and a comment; the main groups are:
+
+| Variables | Purpose |
+| :-------- | :------ |
+| `DATA_DIR`, `PORT`, `LOG_LEVEL`, `UMASK` | Data directory (databases, aMule config, `jwt-secret`), web/API port, log level, permission mask of created files. `DATABASE_PATH` is deprecated in favour of `DATA_DIR`. |
+| `AUTH_*`, `API_KEY`, `JWT_SECRET`, `TRUSTED_NETWORKS`, `TRUST_CGNAT_IP_ADDRESSES` | See [Authentication](#authentication). |
+| `SEED_RATIO_LIMIT`, `SEED_TIME_LIMIT_MINUTES` | See [Seed limits & hardlinks](#seed-limits--hardlinks). |
+| `AMULE_INCOMING_DIR`, `AMULE_TEMP_DIR`, `AMULE_SHAREDDIR_RECURSIVE`, `AMULE_SHAREDDIR_EXPLICIT` | aMule folders. When set, the matching fields are locked in **Settings**. |
+| `AMULE_RESTART_INTERVAL_HOURS` | Periodic restart of the aMule daemon (default 12, `0` disables). |
+| `GLUETUN_ENABLED`, `GLUETUN_API`, `GLUETUN_PORT_INDEX` | Keep aMule's ports in step with the port Gluetun forwards. |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_TOPIC_ID` | Telegram bot notifications. |
+| `AMULE_EC_CLIENT_*` | Experimental: connect to an external aMule instead of the internal one. |
+
+An invalid value (e.g. a non-numeric port or an unknown `LOG_LEVEL`) stops Mularr at startup with a message naming the variable.
 
 ---
 
@@ -319,6 +355,19 @@ cd frontend
 npm run dev
 ```
 
+### Tests
+
+```bash
+cd backend
+npm test
+```
+
+The Docker build runs the same tests and fails if any does.
+
+### Mock mode
+
+`MOCK_MODE=true` runs the backend on generated data, without aMule, Gluetun or Telegram, in a throwaway data directory reseeded on every start. It is meant for screenshots and UI work.
+
 ---
 
 ## Production Build
@@ -338,6 +387,8 @@ To contribute, follow the standard process:
 1. Fork the Project
 2. Create your feature branch & Commit your changes
 3. Open a Pull Request
+
+Changes that are not specific to this fork are better proposed to [upstream](https://github.com/joecarl/mularr): a weekly workflow (`.github/workflows/upstream-sync.yml`) merges `joecarl/mularr` into this repository.
 
 Any contributions you make are **greatly appreciated**.
 
