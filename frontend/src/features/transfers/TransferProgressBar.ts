@@ -136,8 +136,8 @@ export const TransferProgressBar = component<TransferProgressBarProps>(({ transf
 		detailedProgressBar: {
 			style: { width: () => `${progressPercentage.get()}%` },
 		},
-		// detailedProgressText: {
-		// 	inner: () => getDetailed()?.progressLabel || '0.0%',
-		// },
+		detailedProgressText: {
+			inner: () => progressPercentage.get().toFixed(1) + '%',
+		},
 	});
 });
