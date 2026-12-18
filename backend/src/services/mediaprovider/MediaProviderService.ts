@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as nodePath from 'path';
+import type { FilePriority } from 'amule-ec-client';
 import { __APP_CONFIG__ } from '../../app-env';
 import { container } from '../container/ServiceContainer';
 import { AmuleService } from '../AmuleService';
@@ -159,13 +160,23 @@ export class MediaProviderService {
 		if (!provider) throw new Error(`No provider can handle link: ${link}`);
 		await provider.addDownload(link);
 		this.invalidateTransfers();
-		if (!duplicate) {
-			// Providers swallow their own failures, so the tracked record is the proof that the download was really added
-			const { hash } = this.parseLinkIdentity(link);
-			const record = hash ? this.db.getDownload(hash) : undefined;
-			if (record) this.events.emit('download.added', { ...toDownloadEventPayload(record, provider.providerId), link });
-		}
+		// Providers throw when they cannot add it; the tracked record is the proof that it really was added
+		const { hash } = this.parseLinkIdentity(link);
+		const record = hash ? this.db.getDownload(hash) : undefined;
+		if (!record) throw new Error(`The download was not added: ${link}`);
+		if (!duplicate) this.events.emit('download.added', { ...toDownloadEventPayload(record, provider.providerId), link });
 		return { duplicate };
+	}
+
+	/**
+	 * Provider that owns a download: the one its record names, or for an untracked one (e.g. added straight in
+	 * aMule) the one that takes links of that form.
+	 */
+	private providerOf(hash: string): IMediaProvider {
+		const owner = this.db.getDownload(hash.toLowerCase())?.provider;
+		const provider = (owner && this.providers.find((p) => p.providerId === owner)) || this.providers.find((p) => p.canHandleDownload(hash));
+		if (!provider) throw new Error(`No provider handles the download ${hash}`);
+		return provider;
 	}
 
 	/** Throws when the link/hash to download is blacklisted. */
@@ -201,7 +212,7 @@ export class MediaProviderService {
 	}
 
 	async sendDownloadCommand(hash: string, command: 'pause' | 'resume' | 'stop' | 'cancel'): Promise<void> {
-		const provider = this.providers.find((p) => p.canHandleDownload(hash)) ?? this.providers[this.providers.length - 1];
+		const provider = this.providerOf(hash);
 		switch (command) {
 			case 'pause':
 				await provider.pauseDownload(hash);
@@ -268,8 +279,12 @@ export class MediaProviderService {
 		const oldCatName = dbRecord?.category_name ?? null;
 		const oldCat = oldCatName ? categories.find((c) => c.name === oldCatName) : categories.find((c) => c.id === 0);
 
-		// Delegate EC protocol update to AmuleService
-		await this.amuleService.setFileCategory(hashHex, categoryId);
+		// aMule's own category decides where the daemon leaves the file when it completes, so it only matters
+		// for a download aMule still has to finish. There it goes first and a failure stops here: recording a
+		// category the daemon did not take would make Mularr report the file in a folder it will not end up in.
+		if (this.providerOf(hashHex).providerId === 'amule' && !dbRecord?.is_completed) {
+			await this.amuleService.setFileCategory(hashHex, categoryId);
+		}
 
 		// Update our DB record with the new category name (or empty string for "none")
 		const catName = categoryId === 0 ? null : newCat ? newCat.name : null;
@@ -291,6 +306,15 @@ export class MediaProviderService {
 				else this.logger.error(`Error moving file ${srcPath} -> ${destPath}:`, e);
 			}
 		}
+		this.invalidateTransfers();
+	}
+
+	// ---- Priority (amule-specific) ---------------------------------------------
+
+	/** Change the download priority of an aMule download (Hispashare releases included: aMule downloads them). */
+	async setDownloadPriority(hashHex: string, priority: FilePriority): Promise<void> {
+		if (this.providerOf(hashHex).providerId !== 'amule') throw new Error('Only aMule downloads have a priority');
+		await this.amuleService.setFilePriority(hashHex, priority);
 		this.invalidateTransfers();
 	}
 

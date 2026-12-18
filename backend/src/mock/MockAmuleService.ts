@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { ECSearchFileDownloadStatus, FileStatus } from 'amule-ec-client';
-import type { ServerPriority, UpdateResponse } from 'amule-ec-client';
+import type { FilePriority, ServerPriority, UpdateResponse } from 'amule-ec-client';
 import { container } from '../services/container/ServiceContainer';
 import { MainDB, type DownloadDbRecord } from '../services/db/MainDB';
 import { AppEvents, toDownloadEventPayload } from '../services/AppEvents';
@@ -249,6 +249,7 @@ export class MockAmuleService {
 	async getSearchResults() {
 		const list = this.world.getSearchResults().map((r) => ({
 			name: r.name,
+			altNames: r.altNames,
 			size: r.size,
 			sourceCount: r.sourceCount,
 			completeSourceCount: r.completeSourceCount,
@@ -289,10 +290,7 @@ export class MockAmuleService {
 			const result = this.world.findSearchResult(link);
 			file = result ? { hash: result.hash, name: result.name, size: result.size } : null;
 		}
-		if (!file) {
-			this.logger.error('File ref error, cannot add download:', link);
-			return;
-		}
+		if (!file) throw new Error(`aMule did not add the download: ${link}`);
 		if (!this.world.findQueueEntry(file.hash)) this.world.addQueueEntry(file.hash, file.name, file.size);
 		this.db.addDownload(file.hash, file.name, file.size);
 	}
@@ -313,6 +311,10 @@ export class MockAmuleService {
 
 	async stopDownload(hash: string): Promise<void> {
 		this.world.stopEntry(hash);
+	}
+
+	async setFilePriority(hashHex: string, priority: FilePriority): Promise<void> {
+		this.world.setEntryPriority(hashHex, priority);
 	}
 
 	async getUpdate(): Promise<UpdateResponse> {

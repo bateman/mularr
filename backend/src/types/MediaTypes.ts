@@ -48,6 +48,7 @@ export interface MediaTransfer {
 	isCompleted?: boolean;
 	progress?: number;
 	sourceCount?: number;
+	/** aMule download priority as the daemon reports it: 0 low, 1 normal, 2 high, plus 10 when automatic. Other providers: 0. */
 	priority?: number;
 	status?: string;
 	statusId?: number;
@@ -110,8 +111,17 @@ export interface MediaTransfersResponse {
 export const SEARCH_PROVIDER_IDS = ['amule', 'telegram', 'hispashare'] as const;
 export type SearchProviderId = (typeof SEARCH_PROVIDER_IDS)[number];
 
-export interface MediaSearchResult {
+/** Another name the same file is shared under. */
+export interface MediaAltName {
 	name: string;
+	sourceCount?: number;
+}
+
+export interface MediaSearchResult {
+	/** For a file shared under several names, the most shared one. */
+	name: string;
+	/** Its other names, most shared first. */
+	altNames?: MediaAltName[];
 	size: number;
 	hash: string;
 	link?: string;
@@ -127,7 +137,7 @@ export interface MediaSearchResult {
 	/** IMDb id of the title the release belongs to, when the provider knows it. */
 	imdbId?: string;
 	/**
-	 * Year the provider's catalogue gives the work this file belongs to ("La decisión de Anne" -> 2009), when
+	 * Year the provider's catalogue gives the work this file belongs to ("My Movie" -> 2009), when
 	 * it reports one. Never read from the file name: it is the year the *arr are told when their name carries
 	 * none (see withMovieYear), which is what lets them match the release at all.
 	 */

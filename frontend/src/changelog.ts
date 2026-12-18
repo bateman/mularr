@@ -29,6 +29,82 @@ export interface ChangelogVersion {
 
 export const CHANGELOG: ChangelogVersion[] = [
 	{
+		version: '1.1.0',
+		date: '2026-12-10',
+		entries: [
+			{
+				id: 21,
+				type: 'fix',
+				text: 'A download that aMule does not take (for instance a hash that is not among the current search results, or a link the daemon refuses) is now reported as failed, with the reason, both in the web interface and to Sonarr/Radarr; it used to be answered as added and then never show up. Changing the category of a download in progress likewise fails when aMule does not apply it.',
+			},
+			{
+				id: 22,
+				type: 'improvement',
+				text: 'aMule updated to 3.2.0 in the Docker image, a security release that fixes 15 vulnerabilities. From this version on aMule only accepts category folders inside the directories listed in allowed-remote-dirs.dat, in its config directory; Mularr creates that file allowing any folder, so categories keep working as before, and leaves it alone once it has entries.',
+			},
+			{
+				id: 23,
+				type: 'feature',
+				text: 'Release name tweaks: a new block in the Settings lists the rewrites Mularr applies to the release names Sonarr and Radarr read, each with its own switch, and lets you add your own as scripts. Two for Radarr, on by default, put the year right after the movie title, or take it from the Hispashare catalogue when the name has none; one for Sonarr, off by default, is for file names that start with the episode number ("1x01 - Title.mkv").',
+			},
+			{
+				id: 24,
+				type: 'fix',
+				text: 'A finished download now shows its path in the queue of Sonarr, Radarr and Lidarr, so tools that read that queue, like Unpackerr, can find it; the path used to be missing until the import. They may take up to 10 minutes to notice the change after updating (testing the download client in their settings makes it immediate).',
+			},
+			{
+				id: 25,
+				type: 'improvement',
+				text: 'Gluetun: when its control server refuses the requests of Mularr, as recent Gluetun versions do until a role allows them, Mularr now says so in the log and keeps running, instead of restarting over and over as if Gluetun were down. The README shows the role to add in Gluetun, and the new GLUETUN_API_KEY setting is there for a role protected with an API key.',
+			},
+			{
+				id: 26,
+				type: 'feature',
+				text: 'A new Sonarr & Radarr block in the Settings chooses what happens to the file of a finished download when they remove the download from Mularr. They ask for the file to be deleted too, and that is still what happens by default; set to "Delete from list", only the download leaves the list and the file stays in the downloads folder, where aMule goes on sharing it.',
+			},
+			{
+				id: 27,
+				type: 'feature',
+				text: 'Files that aMule finds under several names: the Search view marks them with a [+] box that unfolds a row for each of the other names, and Sonarr/Radarr are offered every name as a release of its own, so they can pick the one that says most about the release. The new "Files with several names" option in the Sonarr & Radarr block of the Settings goes back to offering the most shared name alone.',
+			},
+			{
+				id: 28,
+				type: 'improvement',
+				text: 'Settings: Apply and Cancel are enabled only when there are changes to save or discard, and aMule restarts only when its own configuration is among them.',
+			},
+			{
+				id: 29,
+				type: 'improvement',
+				text: 'The releases offered to Sonarr and Radarr now carry the IMDb id of the movie or series when Mularr knows it, so they can match a release by id and not only by its name.',
+			},
+			{
+				id: 30,
+				type: 'fix',
+				text: 'Sonarr/Radarr no longer lose the connection with Mularr a week after logging in with username and password: when their session expires they now log in again by themselves, instead of failing until they are restarted.',
+			},
+			{
+				id: 31,
+				type: 'improvement',
+				text: 'Seed limits are now on by default: a finished download keeps being shared until it reaches a ratio of 1 or 3 days go by, whichever comes first. Until then Sonarr/Radarr copy the file on import instead of moving it (a hardlink when their "Use Hardlinks instead of Copy" option applies). Set SEED_RATIO_LIMIT and SEED_TIME_LIMIT_MINUTES to 0 to have the file moved and the download removed right after import, as before.',
+			},
+			{
+				id: 32,
+				type: 'feature',
+				text: 'The priority of aMule downloads (Hispashare releases included) can be changed from the Transfers context menu: Low, Normal, High or Auto, for one download or the whole selection. The Priority column and the transfer details now read Low, Normal, High or "Auto (High)" instead of a number.',
+			},
+			{
+				id: 33,
+				type: 'improvement',
+				text: 'Telegram now runs on teleproto, the maintained successor of the library used so far; the account stays signed in. Downloads are fetched in several parts at once, which is usually faster in total. When several run at once on an account without Premium, two or three of them advance at a time (the most recent first) and the others wait at 0 B/s for their turn; they used to advance all at once, more slowly.',
+			},
+			{
+				id: 34,
+				type: 'improvement',
+				text: 'Telegram: the Refresh List button of the chats table now asks Telegram for the chats of the account, so a channel joined or left from another app shows right away; it used to reload what Mularr already knew, and the change showed up with the next indexing cycle.',
+			},
+		],
+	},
+	{
 		version: '1.0.0',
 		date: '2026-10-07',
 		entries: [

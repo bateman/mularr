@@ -144,11 +144,49 @@ The extension also chooses which search providers that app uses, for the sync an
 
 Unlike eD2k, Telegram and Hispashare do report new releases, and Mularr can add them to the same feed: enable it in the **Hispashare** extension settings or with the **Indexer feed** toggle in the Telegram view. The **Indexer Feed** view shows the state of the feed.
 
+### Files with several names
+
+aMule often finds the same file under several names, and the most shared one is not always the one that says most about the release. Mularr offers each name to Sonarr/Radarr as a release of its own, so they pick the one they parse best; whichever they grab is the same file, downloaded under that name. To offer only the most shared name, change **Files with several names** in the **Sonarr & Radarr** block of the **Settings**.
+
+### Release name tweaks
+
+Sonarr and Radarr reject the releases whose names they cannot parse. In **Settings**, the **Release Name Tweaks** block lets you switch on tweaks that rewrite the name they are given; the file itself keeps its name.
+
+You can also add custom tweaks by creating a `.js` file in the `<data-dir>/name-tweaks` folder; you must enable it later in the UI. For example:
+
+```js
+// <data-dir>/name-tweaks/drop-series-year.js
+// "My.Show.(2015).1x01.mkv" -> "My.Show.1x01.mkv" when Sonarr searched for "My Show"
+module.exports = (name, release) => {
+	if (release.app !== 'sonarr' || !release.query) return name;
+	const title = release.query.split(/\W+/).filter(Boolean).join('[ ._-]+');
+	return name.replace(new RegExp(`^(${title})[ ._-]*\\(\\d{4}\\)`, 'i'), '$1');
+};
+```
+
+> [!WARNING]
+> Scripts run with everything the Mularr backend can reach: use only scripts you trust, and protect the web interface with credentials.
+
 ## Hispashare provider
 
 [Hispashare](https://www.hispashare.org/) catalogues eD2k releases by title, with IMDb ids. In **Extensions**, add a **Hispashare** extension with the personal token from [hispashare.org/token](https://www.hispashare.org/token/). Its releases then show up in searches next to aMule's, linked to their Hispashare page, and are downloaded by aMule like any other eD2k file. The Sonarr/Radarr sync looks titles up by IMDb id on Hispashare when it knows it, and so do their automatic searches: with Hispashare enabled the indexer accepts IMDb ids and answers them from the Hispashare catalogue.
 
 The API allows 250 requests per hour per token. Mularr caches identical searches for 15 minutes and stops background searches when fewer than 30 requests are left, keeping them for the ones you run yourself.
+
+## Gluetun
+
+When Mularr runs in the network of a [Gluetun](https://github.com/qdm12/gluetun) container (`network_mode: service:<gluetun-container>`), set `GLUETUN_ENABLED=true`: Mularr then watches the VPN status and keeps aMule on the port Gluetun forwards. It requires Gluetun v3.41.0 or later.
+
+Mularr reads both from Gluetun's [control server](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md). Gluetun is making every route of that server private by default (its `latest` image already does), so allow the two routes Mularr uses in Gluetun's auth config, `/gluetun/auth/config.toml`:
+
+```toml
+[[roles]]
+name = "mularr"
+routes = ["GET /v1/vpn/status", "GET /v1/portforward"]
+auth = "none"
+```
+
+To protect them with an API key instead, give the role `auth = "apikey"` and `apikey = "<key>"`, and set `GLUETUN_API_KEY` to the same key in Mularr.
 
 ---
 
@@ -247,7 +285,7 @@ Everything is set through environment variables, all optional. [`docker-compose.
 | `SEED_RATIO_LIMIT`, `SEED_TIME_LIMIT_MINUTES` | See [Seed limits & hardlinks](#seed-limits--hardlinks). |
 | `AMULE_INCOMING_DIR`, `AMULE_TEMP_DIR`, `AMULE_SHAREDDIR_RECURSIVE`, `AMULE_SHAREDDIR_EXPLICIT` | aMule folders. When set, the matching fields are locked in **Settings**. |
 | `AMULE_RESTART_INTERVAL_HOURS` | Periodic restart of the aMule daemon (default 12, `0` disables). |
-| `GLUETUN_ENABLED`, `GLUETUN_API`, `GLUETUN_PORT_INDEX` | Keep aMule's ports in step with the port Gluetun forwards. |
+| `GLUETUN_ENABLED`, `GLUETUN_API`, `GLUETUN_API_KEY`, `GLUETUN_PORT_INDEX` | Keep aMule's ports in step with the port Gluetun forwards. See [Gluetun](#gluetun). |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_TOPIC_ID` | Telegram bot notifications. |
 | `AMULE_EC_CLIENT_*` | Experimental: connect to an external aMule instead of the internal one. |
 

@@ -1,10 +1,11 @@
 import { container } from '../container/ServiceContainer';
 import { AmuledService } from '../AmuledService';
 import { MainDB, type Extension, type IndexerFeedRecord } from '../db/MainDB';
+import { SettingsService } from '../SettingsService';
 import { MediaSearchService, SEARCH_PROVIDER_IDS, type MediaSearchResult, type SearchProviderId } from '../mediaprovider';
 import type { ArrSyncExtensionStatus, ArrSyncStatusResponse, WantedItem, WantedListResponse } from '../../types/IndexerFeedTypes';
 import { LoggerFactory } from '../logging/Logger';
-import { filterByFileKind } from '../../tools/releaseNameTools';
+import { filterByFileKind, releasesByName } from '../../tools/releaseNameTools';
 import type { ArrApiClient, ArrApp, SearchJob } from './ArrApiClient';
 import { SonarrApiClient } from './SonarrApiClient';
 import { RadarrApiClient } from './RadarrApiClient';
@@ -153,6 +154,7 @@ export class ArrSyncService {
 	private readonly db = container.get(MainDB);
 	private readonly searchService = container.get(MediaSearchService);
 	private readonly amuledService = container.get(AmuledService);
+	private readonly settingsService = container.get(SettingsService);
 
 	private tickId: NodeJS.Timeout | null = null;
 	private firstTickId: NodeJS.Timeout | null = null;
@@ -378,6 +380,7 @@ export class ArrSyncService {
 		const providersNote = config.searchProviders ? ` on ${config.searchProviders.join(', ')}` : '';
 		this.logger.info(`[${ext.name}] ${jobs.length} wanted title(s); searching ${batch.length} this run${providersNote}`);
 
+		const allNames = this.settingsService.get().arrReleaseNames === 'all';
 		let found = 0;
 		let lastFailure: string | null = null;
 		let failures = 0;
@@ -387,7 +390,7 @@ export class ArrSyncService {
 				const results = await this.searchService.searchAndCollect({ query: job.query, imdbId: job.imdbId, providers: config.searchProviders });
 				// Sidecars of a video (.nfo, artwork, subtitles) match the job too and can outrank it by sources
 				const hits = filterByFileKind(results, 'video')
-					.filter((r) => r.hash && job.matches(r))
+					.filter((r) => r.hash && (allNames ? releasesByName(r) : [r]).some((release) => job.matches(release)))
 					.sort((a, b) => (b.sourceCount ?? 0) - (a.sourceCount ?? 0))
 					.slice(0, MAX_RESULTS_PER_QUERY);
 				this.db.upsertIndexerFeedItems(hits.map((r) => this.toFeedItem(r, job, jobKey)));

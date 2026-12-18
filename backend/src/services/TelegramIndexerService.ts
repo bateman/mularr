@@ -1,10 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { Api, TelegramClient } from 'telegram';
-import { StringSession } from 'telegram/sessions';
-import { Logger } from 'telegram/extensions';
-import { FloodWaitError } from 'telegram/errors/RPCErrorList';
-import { Dialog } from 'telegram/tl/custom/dialog';
+import { Api, TelegramClient } from 'teleproto';
+import { StringSession } from 'teleproto/sessions';
+import { FloodWaitError } from 'teleproto/errors/RPCErrorList';
+import { Dialog } from 'teleproto/tl/custom/dialog';
 import { container } from './container/ServiceContainer';
 import { ChatOverview, MessageInput, MessageRow, TelegramIndexerDB } from './db/TelegramIndexerDB';
 import { MainDB } from './db/MainDB';
@@ -72,6 +71,8 @@ export class TelegramIndexerService {
 	/** Chats asked to be indexed without waiting for the timer; they go first in the next cycle. */
 	private readonly priorityChats = new Set<string>();
 	private readonly newFilesListeners: NewFilesListener[] = [];
+	/** The read of the account dialogs in progress, shared by the calls that overlap. */
+	private dialogsSync: Promise<Dialog[]> | null = null;
 	private readonly BATCH_SIZE = 50;
 	private readonly RATE_LIMIT_DELAY = 1000;
 	private readonly CYCLE_INTERVAL_MS = 5 * 60 * 1000;
@@ -300,6 +301,13 @@ export class TelegramIndexerService {
 		return { chats, cycle: this.getCycleStatus() };
 	}
 
+	/** Reads the account chats from Telegram now, instead of waiting for the next cycle, and returns the list. */
+	public async refreshChats(): Promise<TelegramChatsResponse> {
+		if (!this.client?.connected || this.authStatus !== 'connected') throw new Error('Telegram is not connected');
+		await this.syncDialogs();
+		return this.getDiscoveredChats();
+	}
+
 	private getCycleStatus(): IndexingCycleStatus {
 		return {
 			running: this.isIndexing,
@@ -421,31 +429,8 @@ export class TelegramIndexerService {
 		this.nextCycleAt = null;
 
 		try {
-			const dialogs = await this.getAllDialogs();
-			this.logger.info(`Found ${dialogs.length} total dialogs.`);
-
-			// ... (rest of function unchanged until end) ...
-
 			// First pass: Register all chats
-			const presentIds: string[] = [];
-			for (const dialog of dialogs) {
-				const chatId = dialog.id?.toString();
-				if (!chatId) continue;
-
-				// Skip user chats as requested
-				if (dialog.isUser) continue;
-
-				const name = dialog.title || chatId || 'Unknown';
-				let type = 'chat';
-				if (dialog.isChannel) type = 'channel';
-				if (dialog.isGroup) type = 'group';
-
-				this.db.registerChat(chatId, name, type, usernameOf(dialog.entity));
-				presentIds.push(chatId);
-			}
-			// Chats the account no longer has (left, deleted...) keep their rows but are flagged, see Chat.invalid
-			const gone = this.db.markChatsInvalidNotIn(presentIds);
-			if (gone > 0) this.logger.info(`${gone} chats are no longer among the account dialogs; marked invalid`);
+			const dialogs = await this.syncDialogs();
 
 			// Chats asked for explicitly go first; the set is cleared as they are taken
 			const requested = new Set(this.priorityChats);
@@ -494,6 +479,38 @@ export class TelegramIndexerService {
 		return dialogs; // This returns a list of Dialog objects
 	}
 
+	/** Reads the account dialogs and brings the chats table up to date with them; calls that overlap share one read. */
+	private syncDialogs(): Promise<Dialog[]> {
+		if (!this.dialogsSync) this.dialogsSync = this.readDialogs().finally(() => (this.dialogsSync = null));
+		return this.dialogsSync;
+	}
+
+	private async readDialogs(): Promise<Dialog[]> {
+		const dialogs = await this.getAllDialogs();
+		this.logger.info(`Found ${dialogs.length} total dialogs.`);
+
+		const presentIds: string[] = [];
+		for (const dialog of dialogs) {
+			const chatId = dialog.id?.toString();
+			if (!chatId) continue;
+
+			// Skip user chats as requested
+			if (dialog.isUser) continue;
+
+			const name = dialog.title || chatId || 'Unknown';
+			let type = 'chat';
+			if (dialog.isChannel) type = 'channel';
+			if (dialog.isGroup) type = 'group';
+
+			this.db.registerChat(chatId, name, type, usernameOf(dialog.entity));
+			presentIds.push(chatId);
+		}
+		// Chats the account no longer has (left, deleted...) keep their rows but are flagged, see Chat.invalid
+		const gone = this.db.markChatsInvalidNotIn(presentIds);
+		if (gone > 0) this.logger.info(`${gone} chats are no longer among the account dialogs; marked invalid`);
+		return dialogs;
+	}
+
 	private async indexDialog(dialog: Dialog, chatName: string) {
 		const chatId = dialog.id?.toString();
 		if (!chatId) return;
@@ -526,8 +543,8 @@ export class TelegramIndexerService {
 			try {
 				const result = (await this.fetchWithFloodWait(() =>
 					this.client!.invoke(
-						new Api.channels.GetForumTopics({
-							channel: entity,
+						new Api.messages.GetForumTopics({
+							peer: entity,
 							limit: PAGE,
 							offsetDate,
 							offsetId,
@@ -670,7 +687,7 @@ export class TelegramIndexerService {
 			hasMedia = true;
 			mediaType = msg.media.className;
 
-			// Safe casting or type checking would be better, but for GramJS explicit types we can do check:
+			// Safe casting or type checking would be better, but for teleproto explicit types we can do check:
 			if (msg.media.className === 'MessageMediaDocument' && 'document' in msg.media) {
 				const doc = msg.media.document;
 				if (doc instanceof Api.Document) {
@@ -820,7 +837,7 @@ export class TelegramIndexerService {
 		const missing: MessageRow[] = [];
 		for (const [chatId, chatRows] of byChat) {
 			try {
-				// GramJS batches ids 100 per request and yields `undefined` for deleted messages
+				// teleproto batches ids 100 per request and yields `undefined` for deleted messages
 				const messages = await this.client.getMessages(chatId, { ids: chatRows.map((r) => r.message_id) });
 				const available = new Set<number>();
 				for (const msg of messages as Array<Api.Message | undefined>) {

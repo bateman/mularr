@@ -1,5 +1,5 @@
-import { Api } from 'telegram';
-import { returnBigInt } from 'telegram/Helpers';
+import { Api } from 'teleproto';
+import { returnBigInt } from 'teleproto/Helpers';
 import type { JoinQueueRow, MessageRow, TelegramAccount } from '../services/db/TelegramIndexerDB';
 import type { DownloadStatus } from '../services/TelegramDownloadManager';
 import type { JoinQueueStatus } from '../services/TelegramJoinManager';
@@ -98,6 +98,11 @@ export class MockTelegramIndexerService {
 	// ── Chats ─────────────────────────────────────────────────────────────────
 
 	getDiscoveredChats(): TelegramChatsResponse {
+		return this.world.getTelegramChatsOverview();
+	}
+
+	/** The simulated account always has the same chats, so there is nothing to read again. */
+	async refreshChats(): Promise<TelegramChatsResponse> {
 		return this.world.getTelegramChatsOverview();
 	}
 
