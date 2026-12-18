@@ -1,4 +1,4 @@
-import { component, computed, effect, Signal } from 'chispa';
+import { component, computed, effect, onUnmount, Signal } from 'chispa';
 import { CHUNK_STATUS, type ChunkStatus, type MediaTransfer } from '../../services/MediaApiService';
 import tpl from './TransferProgressBar.html';
 import './TransferProgressBar.css';
@@ -98,6 +98,8 @@ export const TransferProgressBar = component<TransferProgressBarProps>(({ transf
 		requestAnimationFrame(() => redrawCanvas());
 	});
 
+	onUnmount(() => resizeObserver?.disconnect());
+
 	return tpl.fragment({
 		classicProgress: {
 			style: { display: () => (shouldShowChunked() ? 'none' : '') },
@@ -134,8 +136,8 @@ export const TransferProgressBar = component<TransferProgressBarProps>(({ transf
 		detailedProgressBar: {
 			style: { width: () => `${progressPercentage.get()}%` },
 		},
-		// detailedProgressText: {
-		// 	inner: () => getDetailed()?.progressLabel || '0.0%',
-		// },
+		detailedProgressText: {
+			inner: () => progressPercentage.get().toFixed(1) + '%',
+		},
 	});
 });

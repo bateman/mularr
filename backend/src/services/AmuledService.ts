@@ -439,7 +439,8 @@ export class AmuledService {
 			replacements.TempDir = newConfig.tempDir;
 		}
 
-		// Validate before touching the daemon so an invalid request leaves it running
+		// Validate shared dirs before touching the daemon: normalizeSharedDirectories
+		// throws on bad input, and a throw after stopDaemon would leave amuled down.
 		const sharedDirs =
 			!this.sharedDirsManager.isSharedDirsLockedByEnv() && Array.isArray(newConfig.sharedDirs) ? normalizeSharedDirectories(newConfig.sharedDirs) : null;
 
@@ -486,6 +487,9 @@ function normalizeSharedDirectories(entries: unknown[]): SharedDirectoryEntry[] 
 		const trimmedPath = candidatePath.trim();
 		if (!trimmedPath) {
 			continue;
+		}
+		if (/[\r\n]/.test(trimmedPath)) {
+			throw new Error('Shared directory path must not contain line breaks');
 		}
 		if (!path.isAbsolute(trimmedPath)) {
 			throw new Error(`Shared directory path must be absolute: ${trimmedPath}`);

@@ -8,6 +8,7 @@ import { MediaProviderService } from './mediaprovider';
 import { SpeedHistoryService } from './SpeedHistoryService';
 import { authenticateRequest } from '../middleware/authMiddleware';
 import { LoggerFactory } from './logging/Logger';
+import { WsClientGuard } from '../tools/wsClientGuard';
 
 interface WsMessage {
 	type: string;
@@ -17,6 +18,12 @@ interface WsMessage {
 /** Application-defined close code (4000–4999 range) sent to clients that fail authentication. */
 const WS_CLOSE_UNAUTHORIZED = 4401;
 
+/** A client with more than this queued and not yet read is dropped (see WsClientGuard). */
+const WS_MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+
+/** Every this often each client is pinged; one that did not answer the previous ping is dropped. */
+const WS_HEARTBEAT_MS = 30_000;
+
 /**
  * WsBroadcastService
  *
@@ -25,7 +32,8 @@ const WS_CLOSE_UNAUTHORIZED = 4401;
  * unchanged; this service only handles server-initiated broadcasts.
  *
  * Authentication: the upgrade request is checked with the same rules as the
- * REST API (see authenticateRequest). Browsers can't set headers on a
+ * web-UI REST routes (see authenticateRequest / uiAuthMiddleware): enforced
+ * only when interactive login is enabled. Browsers can't set headers on a
  * WebSocket, so the UI passes its JWT as `/ws?token=<jwt>`. Unauthenticated
  * clients are closed with code 4401 before any data is sent.
  *
@@ -40,6 +48,8 @@ const WS_CLOSE_UNAUTHORIZED = 4401;
  *   system:info        – SystemService.getSystemInfo()     every 60 s (VPN, public IP, disk space)
  *   stats:speed-history – full history on client connect
  *   stats:speed-sample  – new sample from SpeedHistoryService on each tick
+ *
+ * A client that stops reading is dropped (WsClientGuard): ws would otherwise keep every message for it in memory.
  */
 export class WsBroadcastService {
 	private readonly logger = LoggerFactory.create(this);
@@ -47,6 +57,7 @@ export class WsBroadcastService {
 	private intervals: NodeJS.Timeout[] = [];
 	private lastRestartingState = false;
 	private logUnsubscribe: (() => void) | null = null;
+	private readonly guard = new WsClientGuard(WS_MAX_BUFFERED_BYTES, (reason) => this.logger.warn(`Dropping client: ${reason}`));
 
 	private readonly amule = container.get(AmuleService);
 	private readonly amuled = container.get(AmuledService);
@@ -59,7 +70,7 @@ export class WsBroadcastService {
 		this.wss = new WebSocketServer({ server: httpServer, path: '/ws' });
 
 		this.wss.on('connection', (ws: WebSocket, req) => {
-			if (!authenticateRequest(req).authorized) {
+			if (!authenticateRequest(req, { scope: 'interactive' }).authorized) {
 				this.logger.warn(`Unauthorized client from ${req.socket.remoteAddress}, closing`);
 				// close() moves the socket to CLOSING synchronously, so broadcast() will skip it.
 				ws.close(WS_CLOSE_UNAUTHORIZED, 'Unauthorized');
@@ -67,6 +78,8 @@ export class WsBroadcastService {
 			}
 
 			this.logger.info(`Client connected from ${req.socket.remoteAddress}`);
+			this.guard.track(ws);
+			ws.on('pong', () => this.guard.pong(ws));
 
 			ws.on('close', () => this.logger.info('Client disconnected'));
 			ws.on('error', (err) => this.logger.error('Client error:', err.message));
@@ -104,6 +117,9 @@ export class WsBroadcastService {
 
 		// Notify clients of restart state changes
 		this.intervals.push(setInterval(() => this.pollRestartingStatus(), 1000));
+
+		// Drop clients that no longer answer pings (see WsClientGuard)
+		this.intervals.push(setInterval(() => this.wss && this.guard.heartbeat(this.wss.clients), WS_HEARTBEAT_MS));
 	}
 
 	public stop(): void {
@@ -129,13 +145,11 @@ export class WsBroadcastService {
 	private broadcast(msg: WsMessage): void {
 		if (!this.wss) return;
 		const payload = JSON.stringify(msg);
-		this.wss.clients.forEach((ws) => {
-			if (ws.readyState === WebSocket.OPEN) ws.send(payload);
-		});
+		this.wss.clients.forEach((ws) => this.guard.send(ws, payload));
 	}
 
 	private send(ws: WebSocket, msg: WsMessage): void {
-		if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+		if (ws.readyState === WebSocket.OPEN) this.guard.send(ws, JSON.stringify(msg));
 	}
 
 	private async readyToPoll(): Promise<boolean> {

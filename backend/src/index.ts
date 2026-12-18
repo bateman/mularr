@@ -36,7 +36,7 @@ import { mediaProviderRoutes } from './routes/mediaProviderRoutes';
 import { statsRoutes } from './routes/statsRoutes';
 import { authRoutes } from './routes/authRoutes';
 import { blacklistRoutes } from './routes/blacklistRoutes';
-import { authMiddleware } from './middleware/authMiddleware';
+import { apiKeyOnlyAuthMiddleware, uiAuthMiddleware } from './middleware/authMiddleware';
 import { AuthService } from './services/AuthService';
 import { LoggerFactory } from './services/logging/Logger';
 import {
@@ -88,10 +88,19 @@ container.register(AppEvents, new AppEvents());
 // Initialize Auth Service (must be first so middleware can use it)
 const authService = new AuthService(dataDir);
 container.register(AuthService, authService);
-if (authService.isAuthEnabled()) {
-	logger.info('Authentication is enabled.');
+if (authService.isInteractiveLoginEnabled()) {
+	logger.info('Interactive login ENABLED (AUTH_USERNAME/AUTH_PASSWORD set).');
 } else {
-	logger.info('No credentials configured — running in open-access mode.');
+	logger.info('Interactive login DISABLED (AUTH_USERNAME/AUTH_PASSWORD not set) — serve only behind a trusted authenticating reverse proxy.');
+}
+logger.info(`API_KEY auth on /api/as-* is ${authService.isApiKeyAuthEnabled() ? 'ENABLED' : 'DISABLED'}.`);
+if (__APP_CONFIG__.auth.required === 'disabled_for_local') {
+	const proxies = __APP_CONFIG__.auth.trustedNetworks.filter((n) => n.trim());
+	if (!authService.isInteractiveLoginEnabled()) logger.warn('AUTH_REQUIRED=disabled_for_local has no effect: no login is configured.');
+	else
+		logger.info(
+			`Login skipped for local addresses${__APP_CONFIG__.auth.trustCgnat ? ' and 100.64.0.0/10 (TRUST_CGNAT_IP_ADDRESSES)' : ''} (AUTH_REQUIRED=disabled_for_local); trusted proxies: ${proxies.join(', ') || 'none'}.`
+		);
 }
 
 async function main() {
@@ -175,10 +184,10 @@ async function main() {
 
 	// -- Setup routes -------------------------------------------------------------
 
-	// Wraps a router with authMiddleware so all its routes are protected
-	const withAuth = (router: express.Router): express.Router => {
+	// Protects all routes of a router; web-UI auth unless another middleware is passed
+	const withAuth = (router: express.Router, mw: express.RequestHandler = uiAuthMiddleware): express.Router => {
 		const wrapper = express.Router();
-		wrapper.use(authMiddleware);
+		wrapper.use(mw);
 		wrapper.use(router);
 		return wrapper;
 	};
@@ -191,7 +200,7 @@ async function main() {
 	app.use('/api/extensions', withAuth(extensionsRoutes()));
 	app.use('/api/telegram', withAuth(telegramRoutes()));
 	app.use('/api/as-qbittorrent/api/v2', qbittorrentRoutes()); // manages its own auth internally
-	app.use('/api/as-torznab-indexer', withAuth(indexerRoutes())); // Torznab indexer for Sonarr/Radarr/Lidarr
+	app.use('/api/as-torznab-indexer', withAuth(indexerRoutes(), apiKeyOnlyAuthMiddleware)); // Torznab indexer: API-key-only auth (no qBit session cookie)
 	app.use('/api/blacklist', withAuth(blacklistRoutes()));
 	app.use('/api/indexer-feed', withAuth(indexerFeedRoutes())); // Web UI view of the feed and the *arr wanted sync
 	app.use('/api/name-tweaks', withAuth(nameTweaksRoutes())); // Web UI management of the tweaks that rewrite release names for the *arr

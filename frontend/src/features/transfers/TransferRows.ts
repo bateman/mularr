@@ -257,7 +257,7 @@ export const TransfersRows = componentList<MediaTransfer, TransferListProps>(
 				progressCol: {
 					inner: TransferProgressBar({
 						transfer: t,
-						preferChunked: prefs.get('ui.transfers.useDetailedProgress', false),
+						preferChunked: prefs.get('ui.transfers.useDetailedProgress', true),
 					}),
 				},
 				sourcesCol: { inner: () => formatSourcesSummary(t.get()) },

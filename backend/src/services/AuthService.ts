@@ -2,8 +2,10 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import jwt from 'jsonwebtoken';
+import type { IncomingMessage } from 'http';
 import { Response } from 'express';
 import { __APP_CONFIG__ } from '../app-env';
+import { isCrossSite, isLocalAddress, normalizeIp, parseNetworks, resolveClientIp } from '../tools/clientAddressTools';
 import type { AuthStatus } from '../types/AuthTypes';
 import { LoggerFactory } from './logging/Logger';
 
@@ -11,7 +13,8 @@ import { LoggerFactory } from './logging/Logger';
 export type { AuthStatus };
 
 /** Constant-time comparison, so a wrong credential can't be narrowed down character by character through response timing. */
-function safeEqual(expected: string, actual: string): boolean {
+function safeEqual(expected: string, actual: unknown): boolean {
+	if (typeof actual !== 'string') return false; // request bodies are untyped: a number or object must fail, not throw
 	const a = Buffer.from(expected);
 	const b = Buffer.from(actual);
 	return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -22,10 +25,18 @@ export class AuthService {
 	private readonly username = __APP_CONFIG__.auth.username;
 	private readonly password = __APP_CONFIG__.auth.password;
 	private readonly apiKey = __APP_CONFIG__.auth.apiKey;
+	private readonly localBypass = __APP_CONFIG__.auth.required === 'disabled_for_local';
+	private readonly trustedNetworks = parseNetworks(__APP_CONFIG__.auth.trustedNetworks);
+	private readonly trustCgnat = __APP_CONFIG__.auth.trustCgnat;
 	private readonly jwtSecret: string;
 
 	constructor(dataDir: string) {
 		this.jwtSecret = this.resolveJwtSecret(dataDir);
+
+		// Fail closed: a half-set pair would otherwise leave every route open
+		if (!!this.username !== !!this.password) {
+			throw new Error('Only one of AUTH_USERNAME/AUTH_PASSWORD is set. Set both to enable login, or neither.');
+		}
 	}
 
 	/**
@@ -41,8 +52,18 @@ export class AuthService {
 		try {
 			const stored = fs.readFileSync(secretPath, 'utf-8').trim();
 			if (stored) return stored;
-		} catch {
-			// File doesn't exist yet — generate a new secret below
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+				// The file exists but can't be read (permissions, I/O error). Don't
+				// overwrite it — use an ephemeral secret for this run so the stored
+				// secret becomes valid again once the underlying problem is fixed.
+				this.logger.warn(
+					`Could not read JWT secret from ${secretPath} — using an ephemeral secret; session tokens will be invalidated on restart.`,
+					err
+				);
+				return crypto.randomBytes(48).toString('hex');
+			}
+			// File doesn't exist yet — generate and persist a new secret below
 		}
 
 		const secret = crypto.randomBytes(48).toString('hex');
@@ -56,15 +77,38 @@ export class AuthService {
 		return secret;
 	}
 
-	isAuthEnabled(): boolean {
-		return !!(this.username || this.apiKey);
+	/** Web UI login; when off, the UI is served open (meant for a trusted auth proxy). */
+	isInteractiveLoginEnabled(): boolean {
+		return !!(this.username && this.password);
 	}
 
-	getStatus(): AuthStatus {
+	/** API_KEY (machine-to-machine) auth on the /api/as-* surfaces. */
+	isApiKeyAuthEnabled(): boolean {
+		return !!this.apiKey;
+	}
+
+	/** Any app credential set: gates the M2M surfaces (qBittorrent, Torznab). */
+	isAuthEnabled(): boolean {
+		return this.isApiKeyAuthEnabled() || this.isInteractiveLoginEnabled();
+	}
+
+	/** AUTH_REQUIRED=disabled_for_local and the real client IP is local: the web UI login is skipped. */
+	isLoginExempt(req: IncomingMessage): boolean {
+		if (!this.localBypass) return false;
+		const ip = resolveClientIp(req.socket.remoteAddress, req.headers, this.trustedNetworks);
+		const crossSite = isCrossSite(req.headers);
+		const exempt = !!ip && isLocalAddress(ip, this.trustCgnat) && !crossSite;
+		const peer = normalizeIp(req.socket.remoteAddress ?? '');
+		this.logger.debug(`Client ${ip ?? 'unknown'} (peer ${peer}${crossSite ? ', cross-site' : ''}): login ${exempt ? 'skipped (local)' : 'required'}`);
+		return exempt;
+	}
+
+	getStatus(req: IncomingMessage): AuthStatus {
 		return {
 			enabled: this.isAuthEnabled(),
-			hasCredentials: !!(this.username && this.password),
+			hasCredentials: this.isInteractiveLoginEnabled(),
 			hasApiKey: !!this.apiKey,
+			loginExempt: this.isInteractiveLoginEnabled() && this.isLoginExempt(req),
 		};
 	}
 

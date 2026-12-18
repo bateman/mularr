@@ -51,4 +51,5 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # PR runs get a read-only cache token: only write the cache on push/tag
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}

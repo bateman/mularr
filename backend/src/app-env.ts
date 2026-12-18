@@ -18,6 +18,8 @@ export const __APP_MANIFEST__ = JSON.parse(readFileSync(path.join(__dirname, '..
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
+export const AUTH_REQUIRED_MODES = ['enabled', 'disabled_for_local'] as const;
+
 export interface AppConfig {
 	/**
 	 * Serve generated data instead of talking to aMule, Gluetun, Telegram or the public IP lookups (see
@@ -47,6 +49,12 @@ export interface AppConfig {
 		apiKey?: string;
 		/** Signing secret; when unset one is generated and persisted next to the database. */
 		jwtSecret?: string;
+		/** `disabled_for_local`: the web UI login is skipped for clients on a local network (like *arr). */
+		required: (typeof AUTH_REQUIRED_MODES)[number];
+		/** Reverse proxies (IPs/CIDRs) whose X-Forwarded-For gives the real client IP. */
+		trustedNetworks: string[];
+		/** With `disabled_for_local`, also count 100.64.0.0/10 (CGNAT, Tailscale) as local, like *arr's TrustCgnatIpAddresses. */
+		trustCgnat: boolean;
 	};
 	/** Telegram bot notifications; undefined when TELEGRAM_BOT_TOKEN is not set. */
 	telegramBot?: {
@@ -192,6 +200,9 @@ function loadConfig(): AppConfig {
 			password: envString('AUTH_PASSWORD'),
 			apiKey: envString('API_KEY'),
 			jwtSecret: envString('JWT_SECRET'),
+			required: envEnum('AUTH_REQUIRED', AUTH_REQUIRED_MODES, 'enabled'),
+			trustedNetworks: (envString('TRUSTED_NETWORKS') ?? '').split(','),
+			trustCgnat: envBool('TRUST_CGNAT_IP_ADDRESSES'),
 		},
 		telegramBot: telegramBotToken ? { token: telegramBotToken, chatId: envString('TELEGRAM_CHAT_ID'), topicId: envInt('TELEGRAM_TOPIC_ID') } : undefined,
 		seeding: {

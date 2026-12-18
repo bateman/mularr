@@ -19,14 +19,15 @@ const mountApp = () => {
 
 (async () => {
 	const authService = inject(AuthApiService);
-	let status = { enabled: false, hasCredentials: false, hasApiKey: false };
+	let status = { enabled: false, hasCredentials: false, hasApiKey: false, loginExempt: false };
 	try {
 		status = await authService.getStatus();
 	} catch {
 		// If we can't reach the backend, proceed and let the app handle errors
 	}
 
-	if (status.enabled && !authService.isLoggedIn()) {
+	// No login configured: the UI is served open (meant for a trusted auth proxy)
+	if (status.hasCredentials && !status.loginExempt && !authService.isLoggedIn()) {
 		mountRoot(LoginView({ onLogin: mountApp }), document.body);
 	} else {
 		mountApp();

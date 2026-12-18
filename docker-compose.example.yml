@@ -1,6 +1,6 @@
 services:
     mularr:
-        image: ghcr.io/joecarl/mularr
+        image: ghcr.io/bateman/mularr
         container_name: mularr
         restart: unless-stopped
         user: '1000:1000' # Change this to match your user id and group id for proper file permissions on the host (optional, but recommended)
@@ -57,16 +57,21 @@ services:
             # Seed limits: how long a finished download keeps being shared before Sonarr/Radarr (using Mularr as a qBittorrent download
             # client) may remove it. While a limit is pending they COPY the file on import instead of moving it, and that copy is what
             # their "Use Hardlinks" option turns into a hardlink to the file aMule keeps sharing. With both at 0 they move the file into
-            # the library and delete the download right after import, so no hardlink is ever created. Defaults below: 1 (uploaded/size)
-            # or 3 days, whichever comes first. The Seed Ratio / Seed Time of an indexer in Sonarr/Radarr, when set, override these.
+            # the library and delete the download right after import, so no hardlink is ever created. Values below: 1 (uploaded/size)
+            # or 1 hour, whichever comes first (built-in defaults: 1 or 3 days). The Seed Ratio / Seed Time of an indexer in
+            # Sonarr/Radarr, when set, override these.
             - SEED_RATIO_LIMIT=1
-            - SEED_TIME_LIMIT_MINUTES=4320
+            - SEED_TIME_LIMIT_MINUTES=60
 
-            # Auth (if no auth env vars are set, the web interface and API will be open without authentication, so make sure to set these if you are exposing the web interface or API to untrusted networks)
-            - AUTH_USERNAME= # example: admin. Used to login to the mularr web interface and the qbitorrent api
-            - AUTH_PASSWORD= # example: admin. Used to login to the mularr web interface and the qbitorrent api
-            - API_KEY= # example: supersecretapikey. Used to authenticate API requests from other apps without login (needed for torznab integration, for example. API_KEY can also be used as password with the username 'apikey' for the qbittorrent api)
-            - JWT_SECRET= # example: supersecretjwtkey. Used to sign JSON Web Tokens for API authentication. If not set, a random secret is generated on first startup and stored in a 'jwt-secret' file in the data directory (next to the database), so tokens remain valid across restarts. Only set this if you want to control the secret yourself.
+            # Auth: AUTH_USERNAME + AUTH_PASSWORD (set both or neither) protect the web UI; API_KEY protects /api/as-* (Torznab, qBittorrent).
+            # SECURITY: without the login pair the web UI and admin API have NO auth. Leave it unset only behind a trusted auth proxy (e.g. Authelia) with the port not published.
+            - AUTH_USERNAME= # example: admin. With AUTH_PASSWORD, enables the mularr web-interface login (also accepted as the qbittorrent api password)
+            - AUTH_PASSWORD= # example: admin. With AUTH_USERNAME, enables the mularr web-interface login (also accepted as the qbittorrent api password)
+            - AUTH_REQUIRED= # enabled (default) or disabled_for_local: no web UI login for local IPs. Behind a proxy, list it in TRUSTED_NETWORKS (see README)
+            - TRUSTED_NETWORKS= # example: 172.29.4.0/22. Comma-separated reverse proxy IPs/CIDRs whose X-Forwarded-For is trusted
+            - TRUST_CGNAT_IP_ADDRESSES= # true or false (default). With disabled_for_local, 100.64.0.0/10 (Tailscale devices) counts as local too (see README)
+            - API_KEY= # example: supersecretapikey. Authenticates API requests from other apps without login (needed for torznab integration, for example. API_KEY can also be used as the qbittorrent api password, with any username, e.g. 'apikey')
+            - JWT_SECRET= # example: supersecretjwtkey. Used to sign JSON Web Tokens for API authentication. If not set, a random secret is generated on first startup and stored in a 'jwt-secret' file in the data directory (next to the database), so tokens remain valid across restarts. Only set this if you want to control the secret yourself. NOTE: to force-invalidate all existing sessions (e.g. after rotating API_KEY or AUTH_PASSWORD), delete the 'jwt-secret' file (or change this value) and restart.
 
             # [EXPERIMENTAL] External connection (EC) client settings used by Mularr to reach aMule.
             # Mularr is designed to work with the aMule instance it manages internally, so you should

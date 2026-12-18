@@ -17,6 +17,13 @@ const logger = LoggerFactory.create('AuthMiddleware');
  */
 export type AuthOutcome = { authorized: true; refreshedSid?: string } | { authorized: false; clearSid: boolean };
 
+export interface AuthOptions {
+	// false: API key only, no session cookie/JWT (Torznab: else a stale qBit cookie let a wrong apikey pass)
+	allowSession?: boolean;
+	// 'api': enforce when any credential is set; 'interactive': only when login is set (web UI, WebSocket)
+	scope?: 'api' | 'interactive';
+}
+
 function parseSidCookie(req: IncomingMessage): string | undefined {
 	const cookieHeader = req.headers.cookie || '';
 	for (const part of cookieHeader.split(';')) {
@@ -48,50 +55,60 @@ function describePresentedCredentials(req: IncomingMessage): string {
  * routes and for the WebSocket upgrade request (which never reaches Express).
  *
  * Accepted credentials, in order:
- *   1. `Authorization: Bearer <jwt|apikey>` header
+ *   1. `Authorization: Bearer <apikey|jwt>` header
  *   2. `X-Api-Key: <apikey>` header (Sonarr / Prowlarr style)
- *   3. `SID=<jwt|apikey>` cookie (qBittorrent compat)
+ *   3. `SID=<apikey|jwt>` cookie (qBittorrent compat)
  *   4. `?apikey=<apikey>` query param (Torznab / Newznab compat)
- *   5. `?token=<jwt|apikey>` query param (browser WebSocket clients can't set headers)
+ *   5. `?token=<apikey|jwt>` query param (browser WebSocket clients can't set headers)
+ *
+ * Session credentials (JWTs, in any of the positions above) are only accepted
+ * when `allowSession` is not false; API keys are always accepted.
  */
-export function authenticateRequest(req: IncomingMessage): AuthOutcome {
+export function authenticateRequest(req: IncomingMessage, opts: AuthOptions = {}): AuthOutcome {
+	const allowSession = opts.allowSession !== false; // default: allow (qBit API, web UI)
+	const scope = opts.scope ?? 'api';
 	const authService = container.get(AuthService);
 
-	if (!authService.isAuthEnabled()) {
+	const active = scope === 'interactive' ? authService.isInteractiveLoginEnabled() : authService.isAuthEnabled();
+	if (!active || (scope === 'interactive' && authService.isLoginExempt(req))) {
 		return { authorized: true };
 	}
 
-	// 1. Authorization: Bearer <token|apikey>
+	const validSessionOrApiKey = (token: string): boolean => authService.validateApiKey(token) || (allowSession && authService.validateToken(token));
+
+	// 1. Authorization: Bearer <apikey | session-JWT>
 	const authHeader = req.headers.authorization;
 	if (authHeader?.startsWith('Bearer ')) {
 		const token = authHeader.slice(7);
-		if (authService.validateToken(token) || authService.validateApiKey(token)) {
+		if (validSessionOrApiKey(token)) {
 			return { authorized: true };
 		}
 	}
 
-	// 2. X-Api-Key header (Sonarr / Prowlarr style)
+	// 2. X-Api-Key header (always an API key)
 	const xApiKey = req.headers['x-api-key'];
 	if (typeof xApiKey === 'string' && authService.validateApiKey(xApiKey)) {
 		return { authorized: true };
 	}
 
-	// 3. Cookie: SID=<key> (qBittorrent compat — used by Sonarr after qbt login)
+	// 3. Cookie: SID=<apikey | session-JWT> — session auth, only when allowed.
 	let clearSid = false;
-	const sid = parseSidCookie(req);
-	if (sid) {
-		// API key stored as SID — always valid, no refresh needed
-		if (authService.validateApiKey(sid)) {
-			return { authorized: true };
+	if (allowSession) {
+		const sid = parseSidCookie(req);
+		if (sid) {
+			// API key stored as SID — always valid, no refresh needed
+			if (authService.validateApiKey(sid)) {
+				return { authorized: true };
+			}
+			// JWT stored as SID — refresh on every valid request (sliding window) so
+			// the session never expires as long as Sonarr/Radarr keep polling.
+			const refreshed = authService.refreshToken(sid);
+			if (refreshed) {
+				return { authorized: true, refreshedSid: refreshed };
+			}
+			// Invalid or expired: tell the caller to clear the cookie to prevent confusion.
+			clearSid = true;
 		}
-		// JWT stored as SID — refresh on every valid request (sliding window) so
-		// the session never expires as long as Sonarr/Radarr keep polling.
-		const refreshed = authService.refreshToken(sid);
-		if (refreshed) {
-			return { authorized: true, refreshedSid: refreshed };
-		}
-		// Invalid or expired: tell the caller to clear the cookie to prevent confusion.
-		clearSid = true;
 	}
 
 	const query = parseQuery(req);
@@ -102,47 +119,58 @@ export function authenticateRequest(req: IncomingMessage): AuthOutcome {
 		return { authorized: true };
 	}
 
-	// 5. ?token=<jwt|apikey> query param (WebSocket clients from the browser)
+	// 5. ?token=<apikey | session-JWT> query param (WebSocket clients from the browser)
 	const queryToken = query.get('token');
-	if (queryToken && (authService.validateToken(queryToken) || authService.validateApiKey(queryToken))) {
+	if (queryToken && validSessionOrApiKey(queryToken)) {
 		return { authorized: true };
 	}
 
 	return { authorized: false, clearSid };
 }
 
-function handleAuth(req: Request, res: Response, next: NextFunction, reject: (res: Response) => void): void {
-	const outcome = authenticateRequest(req);
-	const authService = container.get(AuthService);
+const reject401 = (res: Response): void => {
+	res.status(401).json({ error: 'Unauthorized' });
+};
 
-	if (outcome.authorized) {
-		if (outcome.refreshedSid) authService.setSidCookie(res, outcome.refreshedSid);
-		return next();
-	}
+export function createAuthMiddleware(opts: AuthOptions = {}, reject: (res: Response) => void = reject401) {
+	return function authMiddleware(req: Request, res: Response, next: NextFunction): void {
+		const outcome = authenticateRequest(req, opts);
+		const authService = container.get(AuthService);
 
-	if (outcome.clearSid) {
-		logger.debug('Invalid or expired SID cookie, clearing it');
-		authService.clearSidCookie(res);
-	}
+		if (outcome.authorized) {
+			if (outcome.refreshedSid) authService.setSidCookie(res, outcome.refreshedSid);
+			return next();
+		}
 
-	// Never dump headers or query here: they carry the tokens and API keys themselves
-	logger.warn(
-		`Unauthorized request to ${req.method} ${req.path} from ${req.socket.remoteAddress} (credentials presented: ${describePresentedCredentials(req)})`
-	);
+		if (outcome.clearSid) {
+			logger.debug('Invalid or expired SID cookie, clearing it');
+			authService.clearSidCookie(res);
+		}
 
-	reject(res);
+		// Never dump headers or query here: they carry the tokens and API keys themselves
+		logger.warn(
+			`Unauthorized request to ${req.method} ${req.path} from ${req.socket.remoteAddress} (credentials presented: ${describePresentedCredentials(req)}; session allowed: ${opts.allowSession !== false})`
+		);
+
+		reject(res);
+	};
 }
 
-export function authMiddleware(req: Request, res: Response, next: NextFunction): void {
-	handleAuth(req, res, next, (r) => r.status(401).json({ error: 'Unauthorized' }));
-}
+// Accepts the session cookie/JWT; rejects with 401
+export const authMiddleware = createAuthMiddleware();
 
 /**
- * Same checks as `authMiddleware`, but rejects like qBittorrent does: `403 Forbidden`.
+ * qBit-compat API: same checks as `authMiddleware`, but rejects like qBittorrent does: `403 Forbidden`.
  * Sonarr/Radarr only drop their cached SID and log in again when the qBittorrent API
  * answers 403; on a 401 they keep retrying with the stale cookie forever. That happens
  * whenever a credentials-based session expires (7 days) or the JWT secret changes.
  */
-export function qbittorrentAuthMiddleware(req: Request, res: Response, next: NextFunction): void {
-	handleAuth(req, res, next, (r) => r.status(403).send('Forbidden'));
-}
+export const qbittorrentAuthMiddleware = createAuthMiddleware({}, (res) => {
+	res.status(403).send('Forbidden');
+});
+
+// API-key-only — rejects the session cookie/JWT. Used for the Torznab indexer.
+export const apiKeyOnlyAuthMiddleware = createAuthMiddleware({ allowSession: false });
+
+// Web-UI routes: open when no login is set, whatever API_KEY says
+export const uiAuthMiddleware = createAuthMiddleware({ scope: 'interactive' });

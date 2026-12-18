@@ -6,10 +6,11 @@ import { MainDB, type Extension, type IndexerFeedMediaType } from '../services/d
 import { NameTweakService } from '../services/nametweaks/NameTweakService';
 import { SettingsService } from '../services/SettingsService';
 import { feedRecordToRelease } from '../services/indexerfeed/feedRecords';
-import { expandApostrophes, filterByEpisode, releasesByName } from '../tools/releaseNameTools';
+import { expandApostrophes, filterByEpisode, filterByFileKind, releasesByName, wantedFilesFor } from '../tools/releaseNameTools';
 import { toImdbId, type ArrApp } from '../services/arrsync/ArrApiClient';
 import { arrSearchProvidersFor, isArrExtensionType, parseArrConfig } from '../services/arrsync/ArrSyncService';
 import { parseEd2kLink } from '../tools/eD2kTools';
+import { isTorznabSearchAction, resultCategories, torznabAction, type TorznabSearchAction } from '../tools/torznabTools';
 import { LoggerFactory } from '../services/logging/Logger';
 
 /** What renderRss needs from a release. pubDate defaults to now (live search results), guid to the hash. */
@@ -44,6 +45,9 @@ const EMPTY_FEED_PLACEHOLDER: MediaSearchResult[] = [
  *
  * Searches reach the providers selected in the Sonarr/Radarr extensions of the calling app, see selectedProvidersFor.
  * The optional `/ext/<id>` path (see routes/indexerRoutes) pins the request to one extension instead.
+ *
+ * The calling app is told by the action, or by the categories of a plain search (see torznabAction): Prowlarr sends
+ * every request with no id parameter as a plain search, so behind it they are all that is left.
  */
 export class IndexerController {
 	private readonly logger = LoggerFactory.create(this);
@@ -55,7 +59,10 @@ export class IndexerController {
 	handle = async (req: Request, res: Response) => {
 		const { t, q, season, ep, offset, limit, cat, imdbid, rid, director, year, artist, album } = req.query;
 
-		this.logger.info(`Action: ${t}, Query: ${q}, IMDB: ${imdbid}, Artist: ${artist}, Album: ${album}, Cat: ${cat}`);
+		// Behind Prowlarr every search arrives as t=search: the log says what it is read as (see torznabAction)
+		const action = isTorznabSearchAction(t) ? torznabAction(t, cat) : undefined;
+		const shownAction = action && action !== t ? `${t} (read as ${action})` : t;
+		this.logger.info(`Action: ${shownAction}, Query: ${q}, IMDB: ${imdbid}, Artist: ${artist}, Album: ${album}, Cat: ${cat}`);
 
 		const urlExtension = this.resolveUrlExtension(req);
 		if ('error' in urlExtension) {
@@ -67,13 +74,13 @@ export class IndexerController {
 			return this.getCapabilities(res);
 		}
 
-		if (t === 'search' || t === 'tvsearch' || t === 'movie' || t === 'music') {
+		if (action) {
 			// Music search (Lidarr): build the query from the structured
 			// artist/album params (Lidarr prefers them over free-text `q`).
 			// Values are trimmed and deduped case-insensitively, since
 			// self-titled albums arrive as artist == album.
 			let musicQuery = '';
-			if (t === 'music') {
+			if (action === 'music') {
 				const parts = [artist, album]
 					.flat()
 					.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
@@ -86,7 +93,7 @@ export class IndexerController {
 			if (!q && !imdbid && !musicQuery) {
 				const start = parseInt(offset as string) || 0;
 				const size = parseInt(limit as string) || 100;
-				return this.handleRssSync(res, start, size, t, cat as string);
+				return this.handleRssSync(res, start, size, action, cat);
 			}
 
 			// Releases often drop apostrophes (e.g. "Ana's Show" -> "Anas Show").
@@ -96,42 +103,52 @@ export class IndexerController {
 
 			// Lidarr sends a literal empty `q=` alongside artist/album —
 			// fall back to the structured params whenever q is blank.
-			if (t === 'music' && !queryStr.trim()) {
+			if (action === 'music' && !queryStr.trim()) {
 				queryStr = expandApostrophes(musicQuery);
 			}
 
 			// What the request can search with, narrowed to what the calling app selected
-			const selected = this.selectedProvidersFor(t, urlExtension.extension);
+			const selected = this.selectedProvidersFor(action, urlExtension.extension);
 			const providers = restrictProviders(this.getSearchProvidersFor(queryStr, imdbId), selected);
 			if (providers?.length === 0) {
 				this.logger.debug(
 					`No providers to search with (q "${queryStr}", IMDb id ${imdbId ?? 'none'}, selected: ${selected ? selected.join(', ') || 'none' : 'all'}); returning empty valid RSS`
 				);
-				return this.renderRss(res, [], cat as string, t);
+				return this.renderRss(res, [], cat, action);
 			}
 
 			// tvsearch: search by title alone, then filter names locally by
 			// season/ep (see filterByEpisode).
 			let epFilter: { season: number; ep: number } | undefined;
-			if (t === 'tvsearch' && typeof season === 'string' && typeof ep === 'string' && /^\d+$/.test(season) && /^\d+$/.test(ep)) {
+			if (action === 'tvsearch' && typeof season === 'string' && typeof ep === 'string' && /^\d+$/.test(season) && /^\d+$/.test(ep)) {
 				epFilter = { season: parseInt(season, 10), ep: parseInt(ep, 10) };
 			}
 
 			try {
-				const results = this.byName(await this.searchService.searchAndCollect({ query: queryStr, imdbId, providers }));
+				// The next pages and the next episodes of a season reuse the search (see searchAndCollectReused)
+				const { value, startedAt, reused } = await this.searchService.searchAndCollectReused({ query: queryStr, imdbId, providers });
+				const results = this.byName(value);
 
-				let list = epFilter ? filterByEpisode(results, epFilter.season, epFilter.ep) : results;
+				// eD2k shares single files, so the .nfo, artwork and subtitles next to a video match its title too.
+				// Dropped before paging, or they would take the places of real releases in the page.
+				const wanted = wantedFilesFor(action, cat);
+				let list = filterByFileKind(results, wanted);
+				if (list.length < results.length) {
+					this.logger.debug(`Dropped ${results.length - list.length} result(s) that are not ${wanted === 'any' ? 'media' : wanted} files`);
+				}
+				if (epFilter) list = filterByEpisode(list, epFilter.season, epFilter.ep);
 
 				// Apply offset and limit
 				const start = parseInt(offset as string) || 0;
 				const size = parseInt(limit as string) || 100;
 				list = list.slice(start, start + size);
 
+				const reuseNote = reused ? `, from the same search ${Math.round((Date.now() - startedAt) / 1000)} s ago` : '';
 				this.logger.info(
-					`Returning ${list.length} results (offset: ${start}, limit: ${size}) for ${queryStr ? `query "${queryStr}"` : `IMDb id ${imdbId}`}`
+					`Returning ${list.length} results (offset: ${start}, limit: ${size}) for ${queryStr ? `query "${queryStr}"` : `IMDb id ${imdbId}`}${reuseNote}`
 				);
 
-				return this.renderRss(res, list, cat as string, t);
+				return this.renderRss(res, list, cat, action);
 			} catch (e: any) {
 				this.logger.error('Indexer Search Error:', e);
 				return res.status(500).send(e.message);
@@ -141,7 +158,7 @@ export class IndexerController {
 		res.status(400).send('Unknown action');
 	};
 
-	private handleRssSync(res: Response, start: number, size: number, t?: string, cat?: string) {
+	private handleRssSync(res: Response, start: number, size: number, t: TorznabSearchAction, cat: unknown) {
 		// tvsearch/movie map to one media type; a plain search gets everything; music has no feed
 		const mediaType: IndexerFeedMediaType | undefined = t === 'tvsearch' ? 'tv' : t === 'movie' ? 'movie' : undefined;
 		const total = t === 'music' ? 0 : this.db.countIndexerFeed({ mediaType });
@@ -177,9 +194,10 @@ export class IndexerController {
 	/**
 	 * Providers the calling app's searches are limited to: the ones selected in its Sonarr/Radarr extensions, the
 	 * same ones their wanted sync uses (see arrSearchProvidersFor), so a network whose results are too unreliable
-	 * for unattended downloads can be kept out of the automatic searches. The app is told by the action: with the
-	 * caps advertised, Sonarr searches with tvsearch and Radarr with movie. search and music (Lidarr, Prowlarr's
-	 * manual search) name no app and reach every provider, as do the apps without a selection (undefined).
+	 * for unattended downloads can be kept out of the automatic searches. The app is told by the action (see
+	 * torznabAction): with the caps advertised, Sonarr searches with tvsearch and Radarr with movie, and behind
+	 * Prowlarr their categories say the same. music (Lidarr) and a search with no categories or mixed ones
+	 * (Prowlarr's manual search) name no app and reach every provider, as do the apps without a selection (undefined).
 	 *
 	 * With several instances of one app, the plain path cannot tell them apart and unites their selections; an
 	 * instance that uses its extension's own path (`urlExtension`, see resolveUrlExtension) gets exactly that
@@ -191,7 +209,10 @@ export class IndexerController {
 		return app ? arrSearchProvidersFor(this.db.getAllExtensions(), app) : undefined;
 	}
 
-	/** The app behind a Torznab action: Sonarr asks with tvsearch, Radarr with movie. Null for search and music. */
+	/**
+	 * The app behind a Torznab action (see torznabAction): Sonarr asks with tvsearch, Radarr with movie, and behind
+	 * Prowlarr their categories say the same. Null for music and a search with no categories or mixed ones.
+	 */
 	private appOf(t: unknown): ArrApp | null {
 		return t === 'tvsearch' ? 'sonarr' : t === 'movie' ? 'radarr' : null;
 	}
@@ -260,15 +281,19 @@ export class IndexerController {
 	}
 
 	/**
-	 * `t` is the Torznab action of the request, which tells whose parser will read the names; `total` is the
-	 * size of the whole result set when `results` is one page of it (feed paging).
+	 * `t` is the Torznab action of the request (see torznabAction), which tells whose parser will read the names;
+	 * `cat` gives the categories written on every result (see resultCategories); `total` is the size of the whole
+	 * result set when `results` is one page of it (feed paging).
 	 */
-	private renderRss(res: Response, results: RssItem[], requestedCat?: string, t?: string, total: number = results.length) {
+	private renderRss(res: Response, results: RssItem[], cat: unknown, t: TorznabSearchAction, total: number = results.length) {
 		res.header('Content-Type', 'application/xml');
 
-		const category = requestedCat || '2000';
-		const offset = res.req.query.offset || '0';
-		// Sonarr and Radarr read the names the tweaks make of them (see NameTweakService); a plain search keeps them as they are
+		const categories = resultCategories(t, cat);
+		const categoryElements = categories.map((c) => `<category>${c}</category>`).join('\n      ');
+		const categoryAttributes = categories.map((c) => `<torznab:attr name="category" value="${c}" />`).join('\n      ');
+		// Parsed, not echoed: the raw value would be written into the XML as is
+		const offset = parseInt(String(res.req.query.offset ?? ''), 10) || 0;
+		// Sonarr and Radarr read the names the tweaks make of them (see NameTweakService); a search no app is behind keeps them as they are
 		const app = this.appOf(t);
 		const q = typeof res.req.query.q === 'string' ? res.req.query.q : undefined;
 		const publish = app ? this.nameTweaks.publisherFor({ app, query: q }) : null;
@@ -285,7 +310,7 @@ export class IndexerController {
       <title>${title}</title>
       <guid isPermaLink="false">${item.guid ?? hash}</guid>
       <link>${downloadUrl}</link>
-      <category>${category}</category>
+      ${categoryElements}
       <pubDate>${(item.pubDate ?? new Date()).toUTCString()}</pubDate>
       <size>${item.size}</size>
       <enclosure url="${downloadUrl}" length="${item.size}" type="application/x-bittorrent" />
@@ -293,7 +318,7 @@ export class IndexerController {
       <torznab:attr name="peers" value="${item.sourceCount || 0}" />
       <torznab:attr name="infohash" value="${hash}" />
       ${this.imdbAttribute(item.imdbId)}
-      <torznab:attr name="category" value="${category}" />
+      ${categoryAttributes}
       <torznab:attr name="downloadvolumefactor" value="1" />
       <torznab:attr name="uploadvolumefactor" value="1" />
     </item>`;
