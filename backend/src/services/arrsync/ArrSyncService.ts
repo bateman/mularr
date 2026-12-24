@@ -5,7 +5,7 @@ import { SettingsService } from '../SettingsService';
 import { MediaSearchService, SEARCH_PROVIDER_IDS, type MediaSearchResult, type SearchProviderId } from '../mediaprovider';
 import type { ArrSyncExtensionStatus, ArrSyncStatusResponse, WantedItem, WantedListResponse } from '../../types/IndexerFeedTypes';
 import { LoggerFactory } from '../logging/Logger';
-import { filterByFileKind, releasesByName } from '../../tools/releaseNameTools';
+import { filterByFileKind, releasesByName, titleMatcher } from '../../tools/releaseNameTools';
 import type { ArrApiClient, ArrApp, SearchJob } from './ArrApiClient';
 import { SonarrApiClient } from './SonarrApiClient';
 import { RadarrApiClient } from './RadarrApiClient';
@@ -389,8 +389,11 @@ export class ArrSyncService {
 			try {
 				const results = await this.searchService.searchAndCollect({ query: job.query, imdbId: job.imdbId, providers: config.searchProviders });
 				// Sidecars of a video (.nfo, artwork, subtitles) match the job too and can outrank it by sources
+				// eD2k results alone: the other providers know the title of a file (see filterByTitle)
+				const hasTitle = titleMatcher(job.query);
+				const isWanted = (r: MediaSearchResult) => job.matches(r) && (r.provider !== 'amule' || hasTitle(r.name));
 				const hits = filterByFileKind(results, 'video')
-					.filter((r) => r.hash && (allNames ? releasesByName(r) : [r]).some((release) => job.matches(release)))
+					.filter((r) => r.hash && (allNames ? releasesByName(r) : [r]).some(isWanted))
 					.sort((a, b) => (b.sourceCount ?? 0) - (a.sourceCount ?? 0))
 					.slice(0, MAX_RESULTS_PER_QUERY);
 				this.db.upsertIndexerFeedItems(hits.map((r) => this.toFeedItem(r, job, jobKey)));
