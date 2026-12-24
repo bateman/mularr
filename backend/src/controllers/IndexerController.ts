@@ -6,7 +6,7 @@ import { MainDB, type Extension, type IndexerFeedMediaType } from '../services/d
 import { NameTweakService } from '../services/nametweaks/NameTweakService';
 import { SettingsService } from '../services/SettingsService';
 import { feedRecordToRelease } from '../services/indexerfeed/feedRecords';
-import { expandApostrophes, filterByEpisode, filterByFileKind, releasesByName, wantedFilesFor } from '../tools/releaseNameTools';
+import { expandApostrophes, filterByEpisode, filterByFileKind, filterByTitle, releasesByName, wantedFilesFor } from '../tools/releaseNameTools';
 import { toImdbId, type ArrApp } from '../services/arrsync/ArrApiClient';
 import { arrSearchProvidersFor, isArrExtensionType, parseArrConfig } from '../services/arrsync/ArrSyncService';
 import { parseEd2kLink } from '../tools/eD2kTools';
@@ -22,6 +22,9 @@ function restrictProviders(providers: readonly string[] | undefined, selected: r
 	if (!selected) return providers;
 	return providers.filter((p) => selected.includes(p));
 }
+
+/** Names of dropped results written to the log per search. */
+const MAX_LOGGED_NAMES = 50;
 
 const EMPTY_FEED_PLACEHOLDER: MediaSearchResult[] = [
 	{
@@ -127,7 +130,13 @@ export class IndexerController {
 			try {
 				// The next pages and the next episodes of a season reuse the search (see searchAndCollectReused)
 				const { value, startedAt, reused } = await this.searchService.searchAndCollectReused({ query: queryStr, imdbId, providers });
-				const results = this.byName(value);
+				const start = parseInt(offset as string) || 0;
+				const { kept: results, dropped } = filterByTitle<RssItem>(value, queryStr, this.settingsService.get().arrReleaseNames === 'all');
+				// Once per search, not per page. The names go to the log to tell whether something useful is among them
+				if (dropped.length > 0 && start === 0) {
+					const names = dropped.slice(0, MAX_LOGGED_NAMES).map((r) => r.name);
+					this.logger.info(`Dropped ${dropped.length} of ${value.length} result(s) without the title of "${queryStr}": ${JSON.stringify(names)}`);
+				}
 
 				// eD2k shares single files, so the .nfo, artwork and subtitles next to a video match its title too.
 				// Dropped before paging, or they would take the places of real releases in the page.
@@ -139,7 +148,6 @@ export class IndexerController {
 				if (epFilter) list = filterByEpisode(list, epFilter.season, epFilter.ep);
 
 				// Apply offset and limit
-				const start = parseInt(offset as string) || 0;
 				const size = parseInt(limit as string) || 100;
 				list = list.slice(start, start + size);
 

@@ -147,3 +147,77 @@ export function releasesByName<T extends MediaSearchResult>(result: T): (T & { g
 	}));
 	return [result, ...others];
 }
+
+/** Scripts written without spaces: a word of the title can be anywhere inside a run of letters. */
+const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+
+/** Lowercase words of a text, without accents and apostrophes, nor "and" ("&" is a separator: "Fast & Furious"). */
+function titleWords(text: string): string[] {
+	const plain = text
+		.normalize('NFKD')
+		.replace(/[\p{M}'’‘`´]/gu, '')
+		.toLowerCase();
+	return (plain.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => word !== 'and');
+}
+
+/** True when some consecutive pieces make up the word: "back country" holds "backcountry". */
+function piecesMakeUp(pieces: string[], word: string): boolean {
+	return pieces.some((_, start) => {
+		let joined = '';
+		for (let i = start; i < pieces.length && joined.length < word.length; i++) joined += pieces[i];
+		return joined === word;
+	});
+}
+
+/**
+ * The titles a search query asks for, as words: one per alternative of an "OR" (see expandApostrophes), without the
+ * episode marker and the year at the end, which a file often leaves out. Null when the query cannot be read as titles
+ * (quotes, NOT, no words): nothing is then known to be off title.
+ */
+function queryTitles(query: string): string[][] | null {
+	if (/"|\bNOT\b/.test(query)) return null;
+	const titles = query.split(/\bOR\b/).map((alternative) => {
+		const words = titleWords(alternative);
+		if (words.length > 1 && /^s\d+(e\d+)?$/.test(words[words.length - 1])) words.pop();
+		if (words.length > 1 && /^(19|20)\d\d$/.test(words[words.length - 1])) words.pop();
+		return words;
+	});
+	return titles.every((words) => words.length > 0) ? titles : null;
+}
+
+/**
+ * Tells whether a name carries the title a query asks for: every word of it, whole, in any order, however the name
+ * spells accents, separators and spaces ("Back.Country", "Spiderman" for "Spider-Man").
+ */
+export function titleMatcher(query: string): (name: string) => boolean {
+	const titles = queryTitles(query);
+	if (!titles) return () => true;
+	return (name) => {
+		// Digits glued to letters are pieces of their own: "Backcountry2015"
+		const pieces = titleWords(name).flatMap((word) => word.match(/\p{N}+|\P{N}+/gu) ?? []);
+		const has = (word: string) => piecesMakeUp(pieces, word) || (UNSPACED_SCRIPT.test(word) && pieces.join('').includes(word));
+		return titles.some((words) => has(words.join('')) || words.every(has));
+	};
+}
+
+/**
+ * Drops the eD2k results that do not carry the title searched for: a global search also brings files that share one
+ * word with the query, often only the year. A file shared under several names stays under those that carry the title,
+ * or under the most shared of them when `allNames` is off. The other providers are left alone: they search their own
+ * catalogue, and know the title of a file whose name does not say it.
+ */
+export function filterByTitle<T extends MediaSearchResult>(results: T[], query: string, allNames: boolean): { kept: T[]; dropped: T[] } {
+	const matches = titleMatcher(query);
+	const kept: T[] = [];
+	const dropped: T[] = [];
+	for (const result of results) {
+		if (result.provider !== 'amule') {
+			kept.push(...(allNames ? releasesByName(result) : [result]));
+			continue;
+		}
+		const named = releasesByName(result).filter((release) => matches(release.name));
+		if (named.length === 0) dropped.push(result);
+		else kept.push(...(allNames ? named : named.slice(0, 1)));
+	}
+	return { kept, dropped };
+}
