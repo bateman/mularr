@@ -147,6 +147,13 @@ jobs:
           PUSHED: ${{ steps.push.outputs.pushed }}
         run: |
           set -euo pipefail
+          # docker-publish.yml skips .md-only changes, so there is no build check to wait for.
+          files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)')"
+          if [ -n "${files}" ] && ! grep -qv '\.md$' <<< "${files}"; then
+            echo "Only .md files changed: no CI to wait for."
+            exit 0
+          fi
           # Give the push-triggered workflows time to register their checks.
           if [ "${PUSHED}" = true ]; then sleep 60; fi
           IFS=, read -ra required <<< "${REQUIRED_CHECKS}"
