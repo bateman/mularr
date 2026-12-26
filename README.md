@@ -11,7 +11,6 @@
 > local-network login bypass (`AUTH_REQUIRED`, `TRUSTED_NETWORKS`, `TRUST_CGNAT_IP_ADDRESSES`), Prowlarr support for the Torznab indexer,
 > reuse of a recent eD2k search across pages and episodes, and filtering of sidecar files (`.nfo`, artwork, subtitles) and of eD2k files without the
 > title searched for out of search results.
-> These features are only in the fork's image, `ghcr.io/bateman/mularr`; `ghcr.io/joecarl/mularr` does not have them.
 
 **Mularr** is a powerful integration for **aMule** that provides a functional web interface with a nostalgia-infused retro touch. It bridges the gap between classic P2P and modern automation tools by offering **qBittorrent-compatible APIs** and **Torznab indexers**, making it seamless to use aMule with apps like Sonarr and Radarr.
 
